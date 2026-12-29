@@ -197,6 +197,23 @@ TEST_CASE_TEMPLATE("[error gamma]", B, BATCH_FLOAT_TYPES)
         }
     }
 
+    // below the underflow limit the sign still alternates between poles
+    SUBCASE("tgamma large negative")
+    {
+        using value_type = typename B::value_type;
+        for (value_type v : { value_type(-200.5), value_type(-201.5), value_type(-1000.25) })
+        {
+            INFO("tgamma(" << v << ")");
+            std::array<value_type, B::size> out;
+            xsimd::tgamma(B(v)).store_unaligned(out.data());
+            if (std::is_same<value_type, double>::value)
+            {
+                CHECK(out[0] == 0);
+                CHECK(std::signbit(out[0]) == std::signbit(std::tgamma(v)));
+            }
+        }
+    }
+
     SUBCASE("gamma")
     {
         Test.test_gamma_functions();

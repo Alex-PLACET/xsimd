@@ -2544,6 +2544,28 @@ namespace xsimd
         }
 
 
+        namespace detail
+        {
+            // Right shift filling with zeros, for lanes whose sign bit is clear or
+            // whose result is discarded. AVX2 and SSE have no 64-bit arithmetic shift.
+            template <int N, class T, class A>
+            XSIMD_INLINE batch<T, A> shift_right_zero(batch<T, A> const& x) noexcept
+            {
+                return ::xsimd::bitwise_cast<T>(::xsimd::bitwise_cast<std::make_unsigned_t<T>>(x) >> N);
+            }
+
+            // 2^k for integral k in double precision, as ldexp(1, to_int(k)) but
+            // without the double to int64 conversion most ISAs lack: adding
+            // 2^52 + 2^51 + 1023 leaves k + 1023 in the low mantissa bits, which
+            // the shift moves into the exponent field.
+            template <class A>
+            XSIMD_INLINE batch<double, A> pow2_integral(batch<double, A> const& k) noexcept
+            {
+                const auto biased = k + batch<double, A>(6755399441055744. + 1023.);
+                return ::xsimd::bitwise_cast<double>(::xsimd::bitwise_cast<int64_t>(biased) << 52);
+            }
+        }
+
         // tgamma, double precision
         //
         // Gamma(y) = exp((y - 1/2) log(y) - y + log(2 pi)/2 + S(1/y^2)/y) for y >= 8.
@@ -2867,8 +2889,10 @@ namespace xsimd
                     if (any(negative))
                     {
                         // Gamma(-q) = -pi / (q sin(pi q) Gamma(q))
-                        const batch_type n = nearbyint(q);
-                        const pair sn = sinpi(q - n);
+                        // the phase comes from the argument itself, as the clamped
+                        // q = 200 is an integer and would read as a pole
+                        const batch_type n = nearbyint(ax);
+                        const pair sn = sinpi(ax - n);
                         const pair pp = mul(prod, { batch_type(0x1.921fb54442d18p+1), batch_type(0x1.1a62633145c07p-53) });
                         const pair qs = mul(mul({ q, zero }, sn), ex);
                         const batch_type half = n * batch_type(0.5);
