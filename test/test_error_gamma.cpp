@@ -189,9 +189,10 @@ TEST_CASE_TEMPLATE("[error gamma]", B, BATCH_FLOAT_TYPES)
                 const value_type ref = static_cast<value_type>(std::tgamma(static_cast<long double>(v)));
                 std::array<value_type, B::size> out;
                 xsimd::tgamma(B(v)).store_unaligned(out.data());
-                // long double may be no wider than double, so allow for the reference
+                // only x87 long double is a trustworthy reference: elsewhere it may
+                // be no wider than double, or wider with a double precision tgammal
                 const value_type ulp = std::nextafter(std::fabs(ref), std::numeric_limits<value_type>::infinity()) - std::fabs(ref);
-                const value_type slack = std::numeric_limits<long double>::digits > 53 ? 1 : 8;
+                const value_type slack = std::numeric_limits<long double>::digits == 64 ? 1 : 8;
                 CHECK(std::fabs(out[0] - ref) <= slack * ulp);
             }
         }
