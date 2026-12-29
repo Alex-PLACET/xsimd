@@ -154,6 +154,28 @@ TEST_CASE_TEMPLATE("[error gamma]", B, BATCH_FLOAT_TYPES)
         Test.test_error_functions();
     }
 
+    // overflowing lanes used to step down to 3 one at a time, forever for large ones
+    SUBCASE("tgamma overflow")
+    {
+        using value_type = typename B::value_type;
+        const value_type inf = std::numeric_limits<value_type>::infinity();
+        for (value_type big : { value_type(200), value_type(1e9), std::numeric_limits<value_type>::max(), inf })
+        {
+            INFO("lane " << big);
+            std::array<value_type, B::size> in, out;
+            in.fill(value_type(5));
+            in[0] = big;
+            xsimd::tgamma(B::load_unaligned(in.data())).store_unaligned(out.data());
+            // returning at all shows the recurrence terminated: there is no inf
+            // with fast-math
+#ifndef __FAST_MATH__
+            CHECK(out[0] == inf);
+#endif
+            for (size_t i = 1; i < B::size; ++i)
+                CHECK(out[i] == doctest::Approx(value_type(24)));
+        }
+    }
+
     SUBCASE("gamma")
     {
         Test.test_gamma_functions();

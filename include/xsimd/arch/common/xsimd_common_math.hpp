@@ -2471,8 +2471,14 @@ namespace xsimd
                                   0x3d93ae7cUL, //  7.211014349068177E-02
                                   0x3b91db14UL, //  4.451165155708328E-03
                                   0x3ba90c99UL, //  5.158972571345137E-03
-                                  0x3ad28b22UL //  1.606319369134976E-03
+                                 0x3ad28b22UL //  1.606319369134976E-03
                                   >(x);
+                }
+
+                // tgamma overflows for every argument above this
+                static XSIMD_INLINE batch_type overflow_limit() noexcept
+                {
+                    return batch_type(36.f);
                 }
             };
 
@@ -2502,6 +2508,12 @@ namespace xsimd
                                  0xbef8487a8400d3aFULL // -2.31581873324120129819E-5
                                  >(x);
                 }
+
+                // tgamma overflows for every argument above this
+                static XSIMD_INLINE batch_type overflow_limit() noexcept
+                {
+                    return batch_type(172.);
+                }
             };
 
             /* origin: boost/simd/arch/common/simd/function/gamma.hpp */
@@ -2530,11 +2542,10 @@ namespace xsimd
             template <class B, class BB>
             XSIMD_INLINE B tgamma_other(const B& a, const BB& test) noexcept
             {
-                B x = select(test, B(2.), a);
-#ifndef XSIMD_NO_INFINITIES
-                auto inf_result = (a == constants::infinity<B>());
-                x = select(inf_result, B(2.), x);
-#endif
+                // The recurrence below takes one step per unit, and never ends once
+                // x - 1 rounds to x, so overflowing lanes must not enter it.
+                const auto overflow = a > tgamma_kernel<B>::overflow_limit();
+                B x = select(test || overflow, B(2.), a);
                 B z = B(1.);
                 auto test1 = (x >= B(3.));
                 while (any(test1))
@@ -2559,7 +2570,7 @@ namespace xsimd
                 }
                 x = z * tgamma_kernel<B>::compute(x - B(2.));
 #ifndef XSIMD_NO_INFINITIES
-                return select(inf_result, a, x);
+                return select(overflow, constants::infinity<B>(), x);
 #else
                 return x;
 #endif
