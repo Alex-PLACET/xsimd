@@ -181,3 +181,24 @@ TEST_CASE_TEMPLATE("[basic math tests]", B, BATCH_MATH_TYPES)
     SUBCASE("nextafter") { Test.test_nextafter(); }
 }
 #endif
+
+#ifndef __FAST_MATH__
+TEST_CASE_TEMPLATE("[math edge cases]", B, BATCH_FLOAT_TYPES)
+{
+    using T = typename B::value_type;
+    const T inf = std::numeric_limits<T>::infinity();
+    const auto first = [](B const& b)
+    {
+        std::array<T, B::size> out;
+        b.store_unaligned(out.data());
+        return out[0];
+    };
+
+    SUBCASE("rsqrt of zero and infinity")
+    {
+        CHECK(first(xsimd::rsqrt(B(T(0)))) == inf);
+        CHECK(first(xsimd::rsqrt(B(inf))) == T(0));
+        CHECK(first(xsimd::rsqrt(B(-T(0)))) == -inf);
+    }
+}
+#endif

@@ -1224,9 +1224,10 @@ namespace xsimd
         template <class A, class T, detail::enable_floating_point_t<T> = 0>
         XSIMD_INLINE batch<T, A> rsqrt(batch<T, A> const& arg, requires_arch<rvv>) noexcept
         {
-            auto approx = detail_rvv::rvvfrsqrt7(arg);
-            approx = approx * (1.5 - (0.5 * arg * approx * approx));
-            return approx;
+            batch<T, A> const approx = detail_rvv::rvvfrsqrt7(arg);
+            auto const refined = approx * (1.5 - (0.5 * arg * approx * approx));
+            // the step computes 0 * inf for those, though the estimate is exact
+            return select(arg == batch<T, A>(T(0)) || isinf(arg), approx, refined);
         }
 
         // sqrt
