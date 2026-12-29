@@ -2550,8 +2550,7 @@ namespace xsimd
         // Smaller arguments are shifted up by 8, negative ones are reflected, and
         // every intermediate that would cost accuracy is carried as an unevaluated
         // sum hi + lo. Maximum error is below 1 ulp. The polynomials are Chebyshev
-        // fits: stirling S on [0, 1/64], exp on [-log(2)/2, log(2)/2], the atanh
-        // tail of log on [0, 0.0295], sine and cosine of pi r on |r| <= 1/4.
+        // fits: stirling S on [0, 1/64], exp on [-log(2)/2, log(2)/2], sine and cosine of pi r on |r| <= 1/4.
         namespace detail
         {
             template <class A>
@@ -2623,37 +2622,131 @@ namespace xsimd
                 // x >= 8 and finite
                 static XSIMD_INLINE pair log(batch_type const& x) noexcept
                 {
-                    batch<int64_t, A> e;
-                    batch_type m = frexp(x, e);
-                    batch_type k = ::xsimd::to_float(e);
-                    const auto low = m < batch_type(0x1.6a09e667f3bcdp-1);
-                    m = select(low, m + m, m);
-                    k = select(low, k - batch_type(1.), k);
-                    // log(m) = 2 atanh(f), f = (m - 1)/(m + 1)
-                    const batch_type num = m - batch_type(1.);
-                    const pair den = two_sum(m, batch_type(1.));
-                    const batch_type fh = num / den.hi;
-                    const pair fd = two_prod(fh, den.hi);
-                    const batch_type fl = (exact(exact(num - fd.hi) - fd.lo) - fh * den.lo) / den.hi;
-                    pair s = two_prod(fh, fh);
-                    s.lo += (fh + fh) * fl;
-                    const pair c = mul({ fh, fl }, s);
-                    const pair t = mul(c, { batch_type(0x1.5555555555555p-1), batch_type(0x1.5555555555555p-55) });
-                    const batch_type tail = c.hi * s.hi * horner<batch_type,
-                                               0x3fd999999999999aULL, // 4.00000000000000022204e-01
-                                               0x3fd2492492492522ULL, // 2.85714285714293692031e-01
-                                               0x3fcc71c71c6ea871ULL, // 2.22222222216547332652e-01
-                                               0x3fc745d177aad02aULL, // 1.81818183356541596130e-01
-                                               0x3fc3b1395c881220ULL, // 1.53845949345979171596e-01
-                                               0x3fc1118c9ee5b8a4ULL, // 1.33348062121006027958e-01
-                                               0x3fbdf7c5bc7c7563ULL, // 1.17061956898813643302e-01
-                                               0x3fbe032e4d8436a1ULL  // 1.17236036229054110813e-01
-                                               >(s.hi);
-                    pair r = fast_two_sum(fh + fh, t.hi);
-                    r.lo += fl + fl + t.lo + tail;
-                    // k * ln2_hi is exact
-                    const pair u = fast_two_sum(k * batch_type(0x1.62e42fefa3800p-1), r.hi);
-                    return fast_two_sum(u.hi, u.lo + r.lo + k * batch_type(0x1.ef35793c76730p-45));
+                    // x = 2^k z with z in [0.7044, 1.4088). Entry i of the tables
+                    // covers z's 128th of that range: inverse is close to 1/z, so
+                    // r = z * inverse - 1 is below 2^-8, and hi + lo = -log(inverse).
+                    alignas(64) static constexpr double inverse[128] = {
+                        0x1.6a13400000000p+0, 0x1.6816000000000p+0, 0x1.661e400000000p+0, 0x1.642c000000000p+0,
+                        0x1.623f200000000p+0, 0x1.6057800000000p+0, 0x1.5e75400000000p+0, 0x1.5c98000000000p+0,
+                        0x1.5abfe00000000p+0, 0x1.58eca00000000p+0, 0x1.571e600000000p+0, 0x1.5554e00000000p+0,
+                        0x1.5390200000000p+0, 0x1.51d0000000000p+0, 0x1.5014800000000p+0, 0x1.4e5d800000000p+0,
+                        0x1.4cab000000000p+0, 0x1.4afd000000000p+0, 0x1.4953200000000p+0, 0x1.47ada00000000p+0,
+                        0x1.460c400000000p+0, 0x1.446f200000000p+0, 0x1.42d5e00000000p+0, 0x1.4140c00000000p+0,
+                        0x1.3fafa00000000p+0, 0x1.3e22600000000p+0, 0x1.3c98e00000000p+0, 0x1.3b13400000000p+0,
+                        0x1.3991600000000p+0, 0x1.3813200000000p+0, 0x1.3698800000000p+0, 0x1.3521600000000p+0,
+                        0x1.33ade00000000p+0, 0x1.323dc00000000p+0, 0x1.30d1200000000p+0, 0x1.2f67e00000000p+0,
+                        0x1.2e02000000000p+0, 0x1.2c9f600000000p+0, 0x1.2b3fe00000000p+0, 0x1.29e3c00000000p+0,
+                        0x1.288aa00000000p+0, 0x1.2734a00000000p+0, 0x1.25e1c00000000p+0, 0x1.2491e00000000p+0,
+                        0x1.2345000000000p+0, 0x1.21fb200000000p+0, 0x1.20b4200000000p+0, 0x1.1f6fe00000000p+0,
+                        0x1.1e2ea00000000p+0, 0x1.1cf0200000000p+0, 0x1.1bb4400000000p+0, 0x1.1a7b400000000p+0,
+                        0x1.1944e00000000p+0, 0x1.1811200000000p+0, 0x1.16e0200000000p+0, 0x1.15b1a00000000p+0,
+                        0x1.1485a00000000p+0, 0x1.135c200000000p+0, 0x1.1235400000000p+0, 0x1.1110c00000000p+0,
+                        0x1.0feea00000000p+0, 0x1.0ecf000000000p+0, 0x1.0db1c00000000p+0, 0x1.0c96c00000000p+0,
+                        0x1.0b7e200000000p+0, 0x1.0a67c00000000p+0, 0x1.0953a00000000p+0, 0x1.0841c00000000p+0,
+                        0x1.0732200000000p+0, 0x1.0624a00000000p+0, 0x1.0519400000000p+0, 0x1.0410000000000p+0,
+                        0x1.0308e00000000p+0, 0x1.0203c00000000p+0, 0x1.0100c00000000p+0, 0x1.ff7f400000000p-1,
+                        0x1.fc06e00000000p-1, 0x1.f81e600000000p-1, 0x1.f445400000000p-1, 0x1.f07b200000000p-1,
+                        0x1.ecbf800000000p-1, 0x1.e912200000000p-1, 0x1.e572a00000000p-1, 0x1.e1e0e00000000p-1,
+                        0x1.de5c800000000p-1, 0x1.dae5000000000p-1, 0x1.d77a800000000p-1, 0x1.d41c600000000p-1,
+                        0x1.d0ca600000000p-1, 0x1.cd84800000000p-1, 0x1.ca4a400000000p-1, 0x1.c71b800000000p-1,
+                        0x1.c3f8000000000p-1, 0x1.c0dfa00000000p-1, 0x1.bdd1e00000000p-1, 0x1.bacec00000000p-1,
+                        0x1.b7d5e00000000p-1, 0x1.b4e7400000000p-1, 0x1.b202a00000000p-1, 0x1.af27a00000000p-1,
+                        0x1.ac56400000000p-1, 0x1.a98e200000000p-1, 0x1.a6cf600000000p-1, 0x1.a419800000000p-1,
+                        0x1.a16c800000000p-1, 0x1.9ec8200000000p-1, 0x1.9c2c600000000p-1, 0x1.9998e00000000p-1,
+                        0x1.970da00000000p-1, 0x1.948a600000000p-1, 0x1.920f000000000p-1, 0x1.8f9b600000000p-1,
+                        0x1.8d2f600000000p-1, 0x1.8acae00000000p-1, 0x1.886dc00000000p-1, 0x1.8617c00000000p-1,
+                        0x1.83c8e00000000p-1, 0x1.8180e00000000p-1, 0x1.7f3fc00000000p-1, 0x1.7d05600000000p-1,
+                        0x1.7ad1800000000p-1, 0x1.78a4200000000p-1, 0x1.767d400000000p-1, 0x1.745c800000000p-1,
+                        0x1.7242000000000p-1, 0x1.702d800000000p-1, 0x1.6e1ee00000000p-1, 0x1.6c16200000000p-1
+                    };
+                    alignas(64) static constexpr double hi[128] = {
+                        -0x1.62fea1b35d086p-2, -0x1.5d5a6df553d2fp-2, -0x1.57bdf43c44bf8p-2, -0x1.52296073423d7p-2,
+                        -0x1.4c9c826127ecap-2, -0x1.47172826bf6f9p-2, -0x1.4199d93d1eea4p-2, -0x1.3c23a772eb183p-2,
+                        -0x1.36b518eba5152p-2, -0x1.314d991cebeb1p-2, -0x1.2bedae4d8eebep-2, -0x1.2694c11311392p-2,
+                        -0x1.2142f750af393p-2, -0x1.1bf816355eb94p-2, -0x1.16b442ba83eaap-2, -0x1.11774022267fap-2,
+                        -0x1.0c413275c00c2p-2, -0x1.07123e04a0fe2p-2, -0x1.01e95ce2212ffp-2, -0x1.f98eeecab9d38p-3,
+                        -0x1.ef57d04d3ab1fp-3, -0x1.e52e69fe0b1edp-3, -0x1.db10a00ca19a4p-3, -0x1.d1004725b0239p-3,
+                        -0x1.c6fcd56e7a2fep-3, -0x1.bd05bd8347f47p-3, -0x1.b31a6e7524229p-3, -0x1.a93bf3c8295e1p-3,
+                        -0x1.9f69bb7023d4ap-3, -0x1.95a32fcf0cb7ap-3, -0x1.8be88ab32f9fbp-3, -0x1.82393254948b0p-3,
+                        -0x1.78963353d4e19p-3, -0x1.6efe1cb6c2229p-3, -0x1.6571fae836c57p-3, -0x1.5bf12eb4c2770p-3,
+                        -0x1.527bee49bc48cp-3, -0x1.49119632e9c5cp-3, -0x1.3fb17f5910171p-3, -0x1.365d93010a3d5p-3,
+                        -0x1.2d1371c7fa277p-3, -0x1.23d428a41441cp-3, -0x1.1a9fe9e1c1964p-3, -0x1.11760821fa07ap-3,
+                        -0x1.0856b359623c5p-3, -0x1.fe84379d006dbp-4, -0x1.ec6f1e3000c0cp-4, -0x1.da6cae373907ep-4,
+                        -0x1.c880d21b157ffp-4, -0x1.b6a854da485d2p-4, -0x1.a4e1c00a1d3acp-4, -0x1.933105d4d6786p-4,
+                        -0x1.8192e0f3459ebp-4, -0x1.7007a4adb5e95p-4, -0x1.5e917ad8ee658p-4, -0x1.4d2d0dd185e8bp-4,
+                        -0x1.3bdaac7c6fb40p-4, -0x1.2a9aa64372f19p-4, -0x1.196f2913bda9dp-4, -0x1.0854cb592f204p-4,
+                        -0x1.ee97affe61b10p-5, -0x1.ccacfcdc36ec6p-5, -0x1.aae6550e78368p-5, -0x1.894081486123ep-5,
+                        -0x1.67bfe32be89f0p-5, -0x1.46613d4166da5p-5, -0x1.25251ef73b3d5p-5, -0x1.040c189cf8040p-5,
+                        -0x1.c62d76bf5c864p-6, -0x1.8483628ace69ap-6, -0x1.431b02579c69cp-6, -0x1.01f5658735842p-6,
+                        -0x1.82273a352ef12p-7, -0x1.00dd97538fd62p-7, -0x1.003f958d5869fp-8, 0x1.01a065b67fa9ap-10,
+                        0x1.fe8bc6d5c027bp-8, 0x1.fc542b24ecea6p-7, 0x1.7bb5c08784178p-6, 0x1.f84a90eff4bafp-6,
+                        0x1.39f8cba4143b6p-5, 0x1.7755f767627a3p-5, 0x1.b43f8b167cb80p-5, 0x1.f0b42c05ab3c1p-5,
+                        0x1.165b66ec33b0bp-4, 0x1.34265964333dfp-4, 0x1.51b83bf245e69p-4, 0x1.6f14e0b033575p-4,
+                        0x1.8c3cef65654d0p-4, 0x1.a92ee3a6b55eep-4, 0x1.c5edacf7efad7p-4, 0x1.e278f6e4f12f3p-4,
+                        0x1.fed1932000ac7p-4, 0x1.0d7b9dcde53c2p-3, 0x1.1b769053e82eep-3, 0x1.2958f782e4168p-3,
+                        0x1.3723e702fbcd3p-3, 0x1.44d6bacdb9d34p-3, 0x1.5271fb3aec285p-3, 0x1.5ff6cf0b5e018p-3,
+                        0x1.6d649c726e7a4p-3, 0x1.7abc962210933p-3, 0x1.87fd8d52d3a45p-3, 0x1.952959d01efb9p-3,
+                        0x1.a23f6dff030f7p-3, 0x1.af4076e8fd37cp-3, 0x1.bc2bea439e1e3p-3, 0x1.c9031c7a7be26p-3,
+                        0x1.d5c589b5ba13ep-3, 0x1.e273f0e37090dp-3, 0x1.ef0e74be9437ap-3, 0x1.fb953ad6bf4bfp-3,
+                        0x1.040435cbbbe1cp-2, 0x1.0a3419279fed7p-2, 0x1.105a5e9b38c59p-2, 0x1.167772bb12290p-2,
+                        0x1.1c8b1c96e7f1dp-2, 0x1.2295ccbd51739p-2, 0x1.28974c3e41717p-2, 0x1.2e8fb9ae5f2bap-2,
+                        0x1.347f8ba9e3cdep-2, 0x1.3a668e56fa58ep-2, 0x1.40448d68b4617p-2, 0x1.461a5c221a6c4p-2,
+                        0x1.4be77157bc922p-2, 0x1.51ac4c732314ep-2, 0x1.576916f4ac66ap-2, 0x1.5d1da1f5e5414p-2
+                    };
+                    alignas(64) static constexpr double lo[128] = {
+                        0x1.e4ca682cdad9fp-60, 0x1.5b2cd07ff4c68p-56, 0x1.0d8bb168dda9bp-56, 0x1.47c0919cb47f2p-56,
+                        -0x1.ed3ad405de3adp-57, -0x1.82bcdc44f46e4p-56, -0x1.936be766a03dcp-57, 0x1.aad3c2510a1fbp-56,
+                        0x1.b89e555bbdddcp-56, 0x1.eb018c7e8ab6cp-56, -0x1.36100c82fc5a8p-56, 0x1.96668c3fb93bdp-56,
+                        0x1.dee13f2e0515fp-58, 0x1.0958a02185c47p-56, -0x1.153a6c3c2de2ep-57, -0x1.69fef61938ee8p-56,
+                        0x1.9dc9b138ec1d8p-56, 0x1.003c92f91c73fp-56, -0x1.0ec4ca087589ep-56, 0x1.b409af6b1fe8ap-57,
+                        -0x1.fb581dd77e98cp-57, 0x1.129360b04a182p-57, -0x1.982f175f36f94p-57, 0x1.bd45731b68756p-57,
+                        0x1.b4999218c6051p-57, -0x1.97889e820a3d2p-57, -0x1.8ecd47dac951cp-58, -0x1.d0d831f824a79p-57,
+                        0x1.076cdbe04abd7p-57, 0x1.3d94be0f92859p-58, 0x1.039bc55ddc75ap-59, 0x1.1f4867a72d9f3p-57,
+                        0x1.326f99939a6bcp-57, -0x1.04657267c1ff2p-57, 0x1.6c15a78071d55p-58, -0x1.0e6e5764e8557p-59,
+                        0x1.d5d761d30c63fp-58, 0x1.73535364bd948p-59, 0x1.9b4989bd7176fp-57, -0x1.1a9075f8194bep-57,
+                        -0x1.5a92c72b2025fp-57, 0x1.add8799ce8353p-57, -0x1.9cc861e5a1296p-60, 0x1.cc252b7a02b4cp-59,
+                        0x1.87debf6ae3e5ep-57, -0x1.86de2b4b3000bp-59, 0x1.2ca7308884880p-60, -0x1.25f474aa54b36p-58,
+                        -0x1.193ea66d9aa1ap-58, -0x1.4fbfb5d36b008p-58, 0x1.3fec6e9bc8710p-60, -0x1.10d345c11988ap-58,
+                        -0x1.f74a97beb0460p-58, -0x1.98d59bbe9d929p-58, 0x1.0cb5a379598b9p-62, -0x1.08baaf2ee16f3p-66,
+                        -0x1.97ed3d8d0ea1cp-61, 0x1.8bf764ec106c4p-59, 0x1.7364da64a3239p-59, -0x1.3438a40905d03p-58,
+                        0x1.25f11d7034b3dp-61, 0x1.4ffefb00ece3bp-61, -0x1.ffd3278214902p-59, 0x1.96fbabf992ea1p-60,
+                        0x1.a2dddaf7e2133p-61, 0x1.7d4ddf1929480p-60, -0x1.182b8152d8f9fp-59, 0x1.8ee777c5dff5dp-59,
+                        -0x1.f79b7e612efdep-60, -0x1.a4dc761236d50p-61, 0x1.2e5748136be78p-60, 0x1.6c8368a59d82fp-63,
+                        0x1.23fcda98ba2c8p-63, -0x1.24e7f5a16a74ep-61, -0x1.9af7200fe4aadp-62, 0x1.68b54bf0e9bbbp-64,
+                        -0x1.76aaee0206933p-63, -0x1.19163dc27aa01p-61, -0x1.1668da90b835cp-60, -0x1.be456f64e776ap-60,
+                        0x1.12a6ff8d92964p-59, 0x1.18e80ad06ac97p-59, -0x1.5f5d70a20cce1p-59, -0x1.d8f5863bb25d2p-59,
+                        0x1.ccc3b0c2fe056p-58, 0x1.16e73e7ccf2f6p-59, 0x1.cf3c17642244bp-59, 0x1.84a2de86262e0p-59,
+                        0x1.2fbe7be28c2c2p-60, 0x1.40ebca331955cp-58, 0x1.917bec4c62d61p-58, -0x1.2aec269278259p-58,
+                        0x1.d622ffd5e4a93p-58, -0x1.5cc69a4746d15p-57, 0x1.b3c637e5d4216p-60, -0x1.94e3004265260p-58,
+                        0x1.5475ba6592059p-58, -0x1.96261fbc20006p-58, -0x1.bae0b8ab7e3f1p-57, 0x1.27469642e215ap-57,
+                        0x1.fbf305a784579p-57, -0x1.da8485854aed1p-57, 0x1.c3372ef99cb58p-58, -0x1.703acc52c9008p-57,
+                        0x1.cae714b6e6813p-58, -0x1.197d37eb628e0p-57, -0x1.d113a30d738bcp-58, -0x1.6e8de4c469e86p-57,
+                        -0x1.c8001f79a1f1bp-58, 0x1.a95713561a997p-57, 0x1.820ab4c05daf5p-58, -0x1.ba968bccd8156p-58,
+                        -0x1.fb4f69b4ab812p-56, 0x1.2d3db7ea4e7a4p-56, -0x1.ef5e99ff7430ap-56, -0x1.e2bda9bb83078p-56,
+                        -0x1.ebd6c292292aap-57, 0x1.9eb9535e7544cp-57, -0x1.54deacdb37f21p-58, -0x1.194a360a26dd1p-57,
+                        0x1.d83ab894d89f2p-56, -0x1.4d707d7ed83fdp-56, -0x1.78dee89ff9b77p-58, -0x1.4c96a8c7dd683p-58,
+                        -0x1.653c6eb5ccddfp-58, 0x1.f3e896fc2ed4cp-59, 0x1.45f4d9ff72034p-56, 0x1.64164d45b242dp-57
+                    };
+                    using int_type = batch<int64_t, A>;
+                    const int_type ix = ::xsimd::bitwise_cast<int64_t>(x);
+                    const int_type tmp = ix - int_type(0x3fe6900900000000LL);
+                    const int_type i = shift_right_zero<45>(tmp) & int_type(127);
+                    const batch_type z = ::xsimd::bitwise_cast<double>(ix - (tmp & int_type(~0xfffffffffffffLL)));
+                    // k is in [0, 2^11): or-ing it into 2^52 converts it
+                    const batch_type k = ::xsimd::bitwise_cast<double>(shift_right_zero<52>(tmp) | int_type(0x4330000000000000LL)) - batch_type(0x1p52);
+                    // inverse has 20 bits: both products and the subtraction are exact
+                    const batch_type inv = batch_type::gather(inverse, i);
+                    const batch_type zh = z & ::xsimd::bit_cast<batch_type>(batch<uint64_t, A>(0xffffffff00000000ULL));
+                    const pair r = two_sum(exact(zh * inv - batch_type(1.)), exact((z - zh) * inv));
+                    // log(1 + r) = r - r^2/2 + r^3 P(r), and k * ln2_hi is exact
+                    const batch_type r2 = r.hi * r.hi;
+                    const batch_type poly = fma(r2, fma(r2, batch_type(1. / 7.), fma(r.hi, batch_type(-1. / 6.), batch_type(1. / 5.))),
+                                                fma(r.hi, batch_type(-1. / 4.), batch_type(1. / 3.)));
+                    const pair u = fast_two_sum(k * batch_type(0x1.62e42fefa3800p-1), batch_type::gather(hi, i));
+                    const pair v = fast_two_sum(u.hi, r.hi);
+                    const batch_type tail = u.lo + v.lo + k * batch_type(0x1.ef35793c76730p-45) + batch_type::gather(lo, i)
+                        + r.lo * (batch_type(1.) - r.hi) + r2 * (r.hi * poly - batch_type(0.5));
+                    return fast_two_sum(v.hi, tail);
                 }
 
                 // sin(pi r) for |r| <= 1/2
