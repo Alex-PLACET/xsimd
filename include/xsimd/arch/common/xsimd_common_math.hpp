@@ -1410,10 +1410,9 @@ namespace xsimd
                 {
                     batch_type x = xx;
                     auto test = (x < batch_type(13.));
-                    batch_type r1 = batch_type(0.);
+                    batch_type z = batch_type(1.);
                     if (any(test))
                     {
-                        batch_type z = batch_type(1.);
                         batch_type p = batch_type(0.);
                         batch_type u = select(test, x, batch_type(0.));
                         auto test1 = (u >= batch_type(3.));
@@ -1442,11 +1441,17 @@ namespace xsimd
 
                         z = abs(z);
                         x += p - batch_type(2.);
-                        r1 = x * gammaln1(x) + log(z);
+                    }
+                    // each lane needs only one of the two logarithms
+                    const batch_type lg = log(select(test, z, xx));
+                    batch_type r1 = batch_type(0.);
+                    if (any(test))
+                    {
+                        r1 = x * gammaln1(x) + lg;
                         if (all(test))
                             return r1;
                     }
-                    batch_type r2 = fma(xx - batch_type(0.5), log(xx), constants::logsqrt2pi<batch_type>() - xx);
+                    batch_type r2 = fma(xx - batch_type(0.5), lg, constants::logsqrt2pi<batch_type>() - xx);
                     batch_type p = batch_type(1.) / (xx * xx);
                     r2 += gammalnA(p) / xx;
                     return select(test, r1, r2);
