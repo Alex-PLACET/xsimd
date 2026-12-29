@@ -1368,25 +1368,24 @@ namespace xsimd
                     batch_type x = select(inf_result, constants::nan<batch_type>(), a);
                     batch_type q = abs(x);
 #ifndef XSIMD_NO_INFINITIES
-                    inf_result = (q == constants::infinity<batch_type>());
+                    // keep the poles found above: q is NaN there, not infinite
+                    inf_result = (q == constants::infinity<batch_type>()) || inf_result;
 #endif
                     auto test = (a < batch_type(-34.));
                     batch_type r = constants::nan<batch_type>();
                     if (any(test))
-                    {
                         r = large_negative(q);
-                        if (all(test))
-                            return select(inf_result, constants::nan<batch_type>(), r);
+                    if (!all(test))
+                    {
+                        // other() steps its argument up to [2, 3) one unit at a time, so
+                        // it must not see the large negative lanes: that takes |a|
+                        // iterations, and never ends below -2^53.
+                        r = select(test, r, other(select(test, batch_type(2.), a)));
                     }
-                    // other() steps its argument up to [2, 3) one unit at a time, so it
-                    // must not see the large negative lanes: that takes |a| iterations,
-                    // and never ends below -2^53.
-                    batch_type r1 = other(select(test, batch_type(2.), a));
-                    batch_type r2 = select(test, r, r1);
 #ifdef __FAST_MATH__
-                    return r2;
+                    return r;
 #else
-                    return select(a == constants::minusinfinity<batch_type>(), constants::nan<batch_type>(), select(inf_result, constants::infinity<batch_type>(), r2));
+                    return select(a == constants::minusinfinity<batch_type>(), constants::nan<batch_type>(), select(inf_result, constants::infinity<batch_type>(), r));
 #endif
                 }
 

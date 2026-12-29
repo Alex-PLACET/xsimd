@@ -158,20 +158,29 @@ TEST_CASE_TEMPLATE("[error gamma]", B, BATCH_FLOAT_TYPES)
     SUBCASE("lgamma large negative lane")
     {
         using value_type = typename B::value_type;
-        for (value_type bad : { value_type(-100.5), value_type(-1e18), -std::numeric_limits<value_type>::infinity() })
+        const value_type inf = std::numeric_limits<value_type>::infinity();
+        // non-positive integers are poles, on both sides of the -34 threshold
+        for (value_type bad : { value_type(-100.5), value_type(-33), value_type(-35), value_type(-1e6), value_type(-1e18), -inf })
         {
-            std::array<value_type, B::size> in, out, ref;
+            INFO("lane " << bad);
+            std::array<value_type, B::size> in, out;
             in.fill(value_type(20));
             in[0] = bad;
-            for (size_t i = 0; i < B::size; ++i)
-                ref[i] = std::lgamma(in[i]);
             xsimd::lgamma(B::load_unaligned(in.data())).store_unaligned(out.data());
             for (size_t i = 1; i < B::size; ++i)
-                CHECK(out[i] == doctest::Approx(ref[i]));
+                CHECK(out[i] == doctest::Approx(std::lgamma(value_type(20))));
 #ifndef __FAST_MATH__
-            // the result of infinite and integral lanes is covered elsewhere
-            if (std::isfinite(ref[0]))
-                CHECK(out[0] == doctest::Approx(ref[0]));
+            // -inf yields NaN here, unlike std::lgamma: only check it does not hang
+            if (bad != -inf)
+            {
+                // Approx does not match infinity with itself
+                const value_type ref = std::lgamma(bad);
+                const auto matches = [ref](value_type v)
+                { return v == ref || v == doctest::Approx(ref); };
+                CHECK(matches(out[0]));
+                xsimd::lgamma(B(bad)).store_unaligned(out.data());
+                CHECK(matches(out[0]));
+            }
 #endif
         }
     }
