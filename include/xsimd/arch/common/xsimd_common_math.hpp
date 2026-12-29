@@ -1509,7 +1509,6 @@ namespace xsimd
             using i_type = batch<int_type, A>;
 
             batch_type x = self;
-            i_type hx = ::xsimd::bitwise_cast<int_type>(x) >> 32;
             i_type k(0);
             auto isnez = (self != batch_type(0.));
 #ifndef XSIMD_NO_DENORMALS
@@ -1520,6 +1519,8 @@ namespace xsimd
                 x = select(test, x * batch_type(18014398509481984ull), x);
             }
 #endif
+            // read the high word after a subnormal input has been scaled up
+            i_type hx = ::xsimd::bitwise_cast<int_type>(x) >> 32;
             hx += 0x3ff00000 - 0x3fe6a09e;
             k += (hx >> 20) - 0x3ff;
             batch_type dk = to_float(k);
@@ -1600,7 +1601,6 @@ namespace xsimd
             using int_type = as_integer_t<double>;
             using i_type = batch<int_type, A>;
             batch_type x = self;
-            i_type hx = ::xsimd::bitwise_cast<int_type>(x) >> 32;
             i_type k(0);
             auto isnez = (self != batch_type(0.));
 #ifndef XSIMD_NO_DENORMALS
@@ -1611,6 +1611,8 @@ namespace xsimd
                 x = select(test, x * batch_type(18014398509481984ull), x);
             }
 #endif
+            // read the high word after a subnormal input has been scaled up
+            i_type hx = ::xsimd::bitwise_cast<int_type>(x) >> 32;
             hx += 0x3ff00000 - 0x3fe6a09e;
             k += (hx >> 20) - 0x3ff;
             hx = (hx & i_type(0x000fffff)) + 0x3fe6a09e;
@@ -1742,7 +1744,6 @@ namespace xsimd
             using int_type = as_integer_t<double>;
             using i_type = batch<int_type, A>;
             batch_type x = self;
-            i_type hx = ::xsimd::bitwise_cast<int_type>(x) >> 32;
             i_type k(0);
             auto isnez = (self != batch_type(0.));
 #ifndef XSIMD_NO_DENORMALS
@@ -1753,6 +1754,8 @@ namespace xsimd
                 x = select(test, x * batch_type(18014398509481984ull), x);
             }
 #endif
+            // read the high word after a subnormal input has been scaled up
+            i_type hx = ::xsimd::bitwise_cast<int_type>(x) >> 32;
             hx += 0x3ff00000 - 0x3fe6a09e;
             k += (hx >> 20) - 0x3ff;
             batch_type dk = to_float(k);

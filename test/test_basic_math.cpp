@@ -178,6 +178,33 @@ TEST_CASE_TEMPLATE("[basic math tests]", B, BATCH_MATH_TYPES)
     SUBCASE("isfinite") { Test.test_isfinite(); }
     SUBCASE("isinf") { Test.test_isinf(); }
 #endif
+
     SUBCASE("nextafter") { Test.test_nextafter(); }
+}
+#endif
+
+#ifndef __FAST_MATH__
+TEST_CASE_TEMPLATE("[math edge cases]", B, BATCH_FLOAT_TYPES)
+{
+    using T = typename B::value_type;
+    const auto first = [](B const& b)
+    {
+        std::array<T, B::size> out;
+        b.store_unaligned(out.data());
+        return out[0];
+    };
+
+    SUBCASE("subnormal arguments of log and cbrt")
+    {
+        for (T v : { std::numeric_limits<T>::denorm_min() * T(1000), std::numeric_limits<T>::min() / T(3) })
+        {
+            INFO("v " << v);
+            CHECK(first(xsimd::log(B(v))) == doctest::Approx(std::log(v)));
+            CHECK(first(xsimd::log2(B(v))) == doctest::Approx(std::log2(v)));
+            CHECK(first(xsimd::log10(B(v))) == doctest::Approx(std::log10(v)));
+            CHECK(first(xsimd::cbrt(B(v))) / std::cbrt(v) == doctest::Approx(T(1)));
+            CHECK(first(xsimd::cbrt(B(-v))) / std::cbrt(-v) == doctest::Approx(T(1)));
+        }
+    }
 }
 #endif
