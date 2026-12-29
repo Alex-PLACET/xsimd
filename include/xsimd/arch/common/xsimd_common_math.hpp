@@ -2385,32 +2385,6 @@ namespace xsimd
                 }
             };
 
-            template <class A>
-            struct stirling_kernel<batch<double, A>>
-            {
-                using batch_type = batch<double, A>;
-                static XSIMD_INLINE batch_type compute(const batch_type& x) noexcept
-                {
-                    return horner<batch_type,
-                                  0x3fb5555555555986ull, //   8.33333333333482257126E-2
-                                  0x3f6c71c71b98c5fdull, //   3.47222221605458667310E-3
-                                  0xbf65f72607d44fd7ull, //  -2.68132617805781232825E-3
-                                  0xbf2e166b27e61d7cull, //  -2.29549961613378126380E-4
-                                  0x3f49cc72592d7293ull //   7.87311395793093628397E-4
-                                  >(x);
-                }
-
-                static XSIMD_INLINE batch_type split_limit() noexcept
-                {
-                    return batch_type(bit_cast<double>(uint64_t(0x4061e083ba3443d4)));
-                }
-
-                static XSIMD_INLINE batch_type large_limit() noexcept
-                {
-                    return batch_type(bit_cast<double>(uint64_t(0x4065800000000000)));
-                }
-            };
-
             /* origin: boost/simd/arch/common/simd/function/stirling.hpp */
             /*
              * ====================================================
@@ -2479,40 +2453,6 @@ namespace xsimd
                 static XSIMD_INLINE batch_type overflow_limit() noexcept
                 {
                     return batch_type(36.f);
-                }
-            };
-
-            template <class A>
-            struct tgamma_kernel<batch<double, A>>
-            {
-                using batch_type = batch<double, A>;
-                static XSIMD_INLINE batch_type compute(const batch_type& x) noexcept
-                {
-                    return horner<batch_type,
-                                  0x3ff0000000000000ULL, // 9.99999999999999996796E-1
-                                  0x3fdfa1373993e312ULL, // 4.94214826801497100753E-1
-                                  0x3fca8da9dcae7d31ULL, // 2.07448227648435975150E-1
-                                  0x3fa863d918c423d3ULL, // 4.76367800457137231464E-2
-                                  0x3f8557cde9db14b0ULL, // 1.04213797561761569935E-2
-                                  0x3f5384e3e686bfabULL, // 1.19135147006586384913E-3
-                                  0x3f24fcb839982153ULL // 1.60119522476751861407E-4
-                                  >(x)
-                        / horner<batch_type,
-                                 0x3ff0000000000000ULL, //  1.00000000000000000320E00
-                                 0x3fb24944c9cd3c51ULL, //  7.14304917030273074085E-2
-                                 0xbfce071a9d4287c2ULL, // -2.34591795718243348568E-1
-                                 0x3fa25779e33fde67ULL, //  3.58236398605498653373E-2
-                                 0x3f8831ed5b1bb117ULL, //  1.18139785222060435552E-2
-                                 0xBf7240e4e750b44aULL, // -4.45641913851797240494E-3
-                                 0x3f41ae8a29152573ULL, //  5.39605580493303397842E-4
-                                 0xbef8487a8400d3aFULL // -2.31581873324120129819E-5
-                                 >(x);
-                }
-
-                // tgamma overflows for every argument above this
-                static XSIMD_INLINE batch_type overflow_limit() noexcept
-                {
-                    return batch_type(172.);
                 }
             };
 
@@ -2601,6 +2541,277 @@ namespace xsimd
 #else
             return select(self == batch_type(0.), copysign(constants::infinity<batch_type>(), self), select(nan_result, constants::nan<batch_type>(), r2));
 #endif
+        }
+
+
+        // tgamma, double precision
+        //
+        // Gamma(y) = exp((y - 1/2) log(y) - y + log(2 pi)/2 + S(1/y^2)/y) for y >= 8.
+        // Smaller arguments are shifted up by 8, negative ones are reflected, and
+        // every intermediate that would cost accuracy is carried as an unevaluated
+        // sum hi + lo. Maximum error is below 1 ulp. The polynomials are Chebyshev
+        // fits: stirling S on [0, 1/64], exp on [-log(2)/2, log(2)/2], the atanh
+        // tail of log on [0, 0.0295], sine and cosine of pi r on |r| <= 1/4.
+        namespace detail
+        {
+            template <class A>
+            struct tgamma_double
+            {
+                using batch_type = batch<double, A>;
+
+                struct pair
+                {
+                    batch_type hi, lo;
+                };
+
+                // fma is only exact where the instruction exists
+                static constexpr bool fused = std::is_base_of<fma3<sse4_2>, A>::value
+                    || std::is_base_of<fma3<avx>, A>::value
+                    || std::is_base_of<fma3<avx2>, A>::value
+                    || std::is_base_of<fma3<avx2_128>, A>::value
+                    || std::is_base_of<fma4, A>::value
+                    || std::is_base_of<avx512f, A>::value
+                    || std::is_base_of<neon64, A>::value;
+
+                static XSIMD_INLINE batch_type exact(batch_type x) noexcept
+                {
+                    reassociation_barrier(x, "tgamma error term");
+                    return x;
+                }
+
+                static XSIMD_INLINE pair two_sum(batch_type const& a, batch_type const& b) noexcept
+                {
+                    batch_type s = a + b;
+                    reassociation_barrier(s, "tgamma two_sum");
+                    batch_type v = s - a;
+                    reassociation_barrier(v, "tgamma two_sum");
+                    batch_type ea = a - exact(s - v);
+                    reassociation_barrier(ea, "tgamma two_sum");
+                    return { s, ea + exact(b - v) };
+                }
+
+                // two_sum for |a| >= |b| or a == 0
+                static XSIMD_INLINE pair fast_two_sum(batch_type const& a, batch_type const& b) noexcept
+                {
+                    const batch_type s = exact(a + b);
+                    return { s, exact(b - exact(s - a)) };
+                }
+
+                static XSIMD_INLINE pair two_prod(batch_type const& a, batch_type const& b) noexcept
+                {
+                    batch_type p = a * b;
+                    reassociation_barrier(p, "tgamma two_prod");
+                    if constexpr (fused)
+                    {
+                        return { p, fms(a, b, p) };
+                    }
+                    // Dekker, splitting by masking so that contraction cannot break it
+                    const batch_type mask = ::xsimd::bit_cast<batch_type>(batch<uint64_t, A>(0xfffffffff8000000ULL));
+                    const batch_type ah = a & mask, al = a - ah;
+                    const batch_type bh = b & mask, bl = b - bh;
+                    const batch_type e = exact(ah * bh - p);
+                    return { p, exact(exact(e + ah * bl) + al * bh) + al * bl };
+                }
+
+                static XSIMD_INLINE pair mul(pair const& a, pair const& b) noexcept
+                {
+                    pair p = two_prod(a.hi, b.hi);
+                    p.lo += a.hi * b.lo + a.lo * b.hi;
+                    return p;
+                }
+
+                // x >= 8 and finite
+                static XSIMD_INLINE pair log(batch_type const& x) noexcept
+                {
+                    batch<int64_t, A> e;
+                    batch_type m = frexp(x, e);
+                    batch_type k = ::xsimd::to_float(e);
+                    const auto low = m < batch_type(0x1.6a09e667f3bcdp-1);
+                    m = select(low, m + m, m);
+                    k = select(low, k - batch_type(1.), k);
+                    // log(m) = 2 atanh(f), f = (m - 1)/(m + 1)
+                    const batch_type num = m - batch_type(1.);
+                    const pair den = two_sum(m, batch_type(1.));
+                    const batch_type fh = num / den.hi;
+                    const pair fd = two_prod(fh, den.hi);
+                    const batch_type fl = (exact(exact(num - fd.hi) - fd.lo) - fh * den.lo) / den.hi;
+                    pair s = two_prod(fh, fh);
+                    s.lo += (fh + fh) * fl;
+                    const pair c = mul({ fh, fl }, s);
+                    const pair t = mul(c, { batch_type(0x1.5555555555555p-1), batch_type(0x1.5555555555555p-55) });
+                    const batch_type tail = c.hi * s.hi * horner<batch_type,
+                                               0x3fd999999999999aULL, // 4.00000000000000022204e-01
+                                               0x3fd2492492492522ULL, // 2.85714285714293692031e-01
+                                               0x3fcc71c71c6ea871ULL, // 2.22222222216547332652e-01
+                                               0x3fc745d177aad02aULL, // 1.81818183356541596130e-01
+                                               0x3fc3b1395c881220ULL, // 1.53845949345979171596e-01
+                                               0x3fc1118c9ee5b8a4ULL, // 1.33348062121006027958e-01
+                                               0x3fbdf7c5bc7c7563ULL, // 1.17061956898813643302e-01
+                                               0x3fbe032e4d8436a1ULL  // 1.17236036229054110813e-01
+                                               >(s.hi);
+                    pair r = fast_two_sum(fh + fh, t.hi);
+                    r.lo += fl + fl + t.lo + tail;
+                    // k * ln2_hi is exact
+                    const pair u = fast_two_sum(k * batch_type(0x1.62e42fefa3800p-1), r.hi);
+                    return fast_two_sum(u.hi, u.lo + r.lo + k * batch_type(0x1.ef35793c76730p-45));
+                }
+
+                // sin(pi r) for |r| <= 1/2
+                static XSIMD_INLINE pair sinpi(batch_type const& r) noexcept
+                {
+                    const batch_type ar = abs(r);
+                    const auto small = ar <= batch_type(0.25);
+                    // past 1/4, use cos(pi (1/2 - |r|))
+                    const batch_type t = select(small, ar, batch_type(0.5) - ar);
+                    const batch_type u = t * t;
+                    pair s = two_prod(t, batch_type(0x1.921fb54442d18p+1));
+                    s.lo += t * batch_type(0x1.1a62633145c07p-53) + t * u * horner<batch_type,
+                                               0xc014abbce625be53ULL, // -5.16771278004997025590e+00
+                                               0x400466bc6775aae1ULL, // 2.55016403987734507908e+00
+                                               0xbfe32d2cce62b872ULL, // -5.99264529320647776345e-01
+                                               0x3fb50783486facaaULL, // 8.21458865972767571240e-02
+                                               0xbf7e3074d2614b2dULL, // -7.37043031229482354522e-03
+                                               0x3f3e8f036bcd3237ULL, // 4.66287932614748085788e-04
+                                               0xbef6cc577dadd922ULL  // -2.17420673424780053315e-05
+                                               >(u);
+                    const pair sn = fast_two_sum(s.hi, s.lo);
+                    // the leading term -(pi t)^2/2 is large enough to need both halves
+                    const pair u2 = two_prod(t, t);
+                    const batch_type c0(-0x1.3bd3cc9be45dep+2);
+                    const pair c = two_prod(u2.hi, c0);
+                    pair cs = fast_two_sum(batch_type(1.), c.hi);
+                    cs.lo += c.lo + u2.lo * c0 + u2.hi * batch_type(-0x1.692b71366cc04p-52) + u * u * horner<batch_type,
+                                               0x40103c1f081b5ac0ULL, // 4.05871212641676493149e+00
+                                               0xbff55d3c7e3cb241ULL, // -1.33526276885380945636e+00
+                                               0x3fce1f5068688d5bULL, // 2.35330630283992231488e-01
+                                               0xbf9a6d1eef479be1ULL, // -2.58068879647018779855e-02
+                                               0x3f5f9ce245cada0bULL, // 1.92949387489494100616e-03
+                                               0xbf1b2f3eb054afcdULL  // -1.03700829715946271571e-04
+                                               >(u);
+                    cs = fast_two_sum(cs.hi, cs.lo);
+                    const batch_type sign = select(r < batch_type(0.), batch_type(-1.), batch_type(1.));
+                    return { select(small, sn.hi, cs.hi) * sign, select(small, sn.lo, cs.lo) * sign };
+                }
+
+                static XSIMD_INLINE batch_type compute(batch_type const& self) noexcept
+                {
+                    const batch_type one(1.), zero(0.);
+                    const batch_type ax = abs(self);
+                    const auto negative = self < zero;
+                    // there Gamma(x) rounds to 1/x
+                    const auto tiny = ax < batch_type(0x1p-54);
+                    // Gamma overflows past 171.7 and underflows below -184
+                    const batch_type q = select(tiny, one, select(ax > batch_type(200.), batch_type(200.), ax));
+
+                    // Gamma(q) = Gamma(y) / prod
+                    pair y { q, zero }, prod { one, zero };
+                    const auto small = q < batch_type(8.);
+                    if (any(small))
+                    {
+                        const pair shifted = fast_two_sum(batch_type(8.), q);
+                        y = { select(small, shifted.hi, q), select(small, shifted.lo, zero) };
+                        // q (q + 1) ... (q + 7) = u (u + 6) (u + 10) (u + 12), u = q^2 + 7 q
+                        const pair q2 = two_prod(q, q);
+                        const pair q7 = two_prod(q, batch_type(7.));
+                        pair u = two_sum(q7.hi, q2.hi);
+                        u = two_sum(u.hi, u.lo + q7.lo + q2.lo);
+                        auto plus = [&u](double c) noexcept
+                        {
+                            pair v = two_sum(u.hi, batch_type(c));
+                            v.lo += u.lo;
+                            return v;
+                        };
+                        const pair p = mul(mul(u, plus(6.)), mul(plus(10.), plus(12.)));
+                        prod = { select(small, p.hi, one), select(small, p.lo, zero) };
+                    }
+
+                    // lg = log(Gamma(y))
+                    const pair l = log(y.hi);
+                    const batch_type a = y.hi - batch_type(0.5);
+                    pair al = two_prod(a, l.hi);
+                    al.lo += a * l.lo;
+                    const pair s1 = fast_two_sum(al.hi, -y.hi);
+                    const pair s2 = fast_two_sum(s1.hi, batch_type(0x1.d67f1c864beb5p-1));
+                    const batch_type w = one / y.hi;
+                    const batch_type z = w * w;
+                    batch_type lo = al.lo + s1.lo + s2.lo + batch_type(-0x1.65b5a1b7ff5dfp-55);
+                    lo += w * horner<batch_type,
+                                               0x3fb5555555555555ULL, // 8.33333333333333287074e-02
+                                               0xbf66c16c16c149f4ULL, // -2.77777777777398794667e-03
+                                               0x3f4a01a017dcf9e1ULL, // 7.93650789752405852635e-04
+                                               0xbf438134d4f8896fULL, // -5.95236584505704868601e-04
+                                               0x3f4b92c33f9445e5ULL, // 8.41470085250314706916e-04
+                                               0xbf5ef8d748aeb0f2ULL, // -1.89038299388771509693e-03
+                                               0x3f74bffc9d8b455bULL  // 5.06590536015613223525e-03
+                                               >(z);
+                    // y.lo times the derivative log(y) - 1/(2 y)
+                    lo += y.lo * (l.hi - batch_type(0.5) * w);
+                    const pair lg = fast_two_sum(s2.hi, lo);
+
+                    // Gamma(y) = (eh + el) 2^k
+                    const batch_type k = nearbyint(lg.hi * batch_type(0x1.71547652b82fep+0));
+                    batch_type rh = lg.hi - k * batch_type(0x1.62e42fefa3800p-1);
+                    reassociation_barrier(rh, "tgamma range reduction");
+                    const pair red = two_sum(rh, lg.lo - k * batch_type(0x1.ef35793c76730p-45));
+                    const batch_type r = red.hi;
+                    pair ex = fast_two_sum(one, r);
+                    ex.lo += r * r * horner<batch_type,
+                                               0x3fe0000000000000ULL, // 5.00000000000000000000e-01
+                                               0x3fc5555555555557ULL, // 1.66666666666666712926e-01
+                                               0x3fa5555555555556ULL, // 4.16666666666666712926e-02
+                                               0x3f811111111100bcULL, // 8.33333333332608033883e-03
+                                               0x3f56c16c16c1623bULL, // 1.38888888888834163664e-03
+                                               0x3f2a01a01abf949aULL, // 1.98412698750126414732e-04
+                                               0x3efa01a01a71a6e5ULL, // 2.48015873264621892786e-05
+                                               0x3ec71de01facb5a2ULL, // 2.75572551568818722084e-06
+                                               0x3e927e4daaf8a152ULL, // 2.75572726390304325701e-07
+                                               0x3e5af4e5b663facaULL, // 2.51053181793717543282e-08
+                                               0x3e21f7458843301eULL  // 2.09150658085947127606e-09
+                                               >(r) + red.lo * ex.hi;
+                    ex = fast_two_sum(ex.hi, ex.lo);
+
+                    pair num = ex, den = prod;
+                    if (any(negative))
+                    {
+                        // Gamma(-q) = -pi / (q sin(pi q) Gamma(q))
+                        const batch_type n = nearbyint(q);
+                        const pair sn = sinpi(q - n);
+                        const pair pp = mul(prod, { batch_type(0x1.921fb54442d18p+1), batch_type(0x1.1a62633145c07p-53) });
+                        const pair qs = mul(mul({ q, zero }, sn), ex);
+                        const batch_type half = n * batch_type(0.5);
+                        const batch_type flip = select(floor(half) != half, one, -one);
+                        num = { select(negative, pp.hi * flip, ex.hi), select(negative, pp.lo * flip, ex.lo) };
+                        den = { select(negative, qs.hi, prod.hi), select(negative, qs.lo, prod.lo) };
+                    }
+
+                    // (num.hi + num.lo) / (den.hi + den.lo)
+                    const batch_type qh = num.hi / den.hi;
+                    const pair back = two_prod(qh, den.hi);
+                    const batch_type res = qh + (exact(exact(num.hi - back.hi) - back.lo) + num.lo - qh * den.lo) / den.hi;
+
+                    // two steps, as 2^k alone may overflow or underflow
+                    const batch_type ks = select(negative, -k, k);
+                    const batch_type k1 = floor(ks * batch_type(0.5));
+                    batch_type result = exact(res * pow2_integral(k1)) * pow2_integral(ks - k1);
+
+                    result = select(tiny, one / self, result);
+                    auto invalid = negative && is_flint(self);
+#ifndef XSIMD_NO_INFINITIES
+                    invalid = invalid || self == -constants::infinity<batch_type>();
+                    result = select(self == constants::infinity<batch_type>(), self, result);
+#endif
+#ifndef XSIMD_NO_NANS
+                    invalid = invalid || isnan(self);
+#endif
+                    return select(invalid, constants::nan<batch_type>(), result);
+                }
+            };
+        }
+
+        template <class A>
+        XSIMD_INLINE batch<double, A> tgamma(batch<double, A> const& self, requires_arch<common>) noexcept
+        {
+            return detail::tgamma_double<A>::compute(self);
         }
 
     }

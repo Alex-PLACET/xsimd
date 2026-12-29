@@ -176,6 +176,27 @@ TEST_CASE_TEMPLATE("[error gamma]", B, BATCH_FLOAT_TYPES)
         }
     }
 
+    // the double kernel is accurate to about half an ulp on positive arguments
+    SUBCASE("tgamma accuracy")
+    {
+        using value_type = typename B::value_type;
+        if (std::is_same<value_type, double>::value)
+        {
+            const value_type inputs[] = { 1, 2, 3, 5, 10, 18, 23, 0.5, -0.5, -1.5, 1e-300, -1e-300, 7.999999999999, 8, 8.5, 33.25, -33.25, 100.125, -100.125, 170.9, -170.9, -177.5 };
+            for (value_type v : inputs)
+            {
+                INFO("tgamma(" << v << ")");
+                const value_type ref = static_cast<value_type>(std::tgamma(static_cast<long double>(v)));
+                std::array<value_type, B::size> out;
+                xsimd::tgamma(B(v)).store_unaligned(out.data());
+                // long double may be no wider than double, so allow for the reference
+                const value_type ulp = std::nextafter(std::fabs(ref), std::numeric_limits<value_type>::infinity()) - std::fabs(ref);
+                const value_type slack = std::numeric_limits<long double>::digits > 53 ? 1 : 8;
+                CHECK(std::fabs(out[0] - ref) <= slack * ulp);
+            }
+        }
+    }
+
     SUBCASE("gamma")
     {
         Test.test_gamma_functions();
