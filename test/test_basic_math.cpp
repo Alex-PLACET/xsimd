@@ -215,4 +215,47 @@ TEST_CASE_TEMPLATE("[math edge cases]", B, BATCH_FLOAT_TYPES)
     }
 }
 #endif
+#ifndef __FAST_MATH__
+TEST_CASE_TEMPLATE("[math edge cases]", B, BATCH_FLOAT_TYPES)
+{
+    using T = typename B::value_type;
+    const T inf = std::numeric_limits<T>::infinity();
+    const auto first = [](B const& b)
+    {
+        std::array<T, B::size> out;
+        b.store_unaligned(out.data());
+        return out[0];
+    };
+
+    SUBCASE("exp family with a subnormal result")
+    {
+        const bool single = sizeof(T) == sizeof(float);
+        const auto check = [&](T got, long double ref_)
+        {
+            const T ref = static_cast<T>(ref_);
+            CHECK(std::fabs(got - ref) <= T(2) * std::numeric_limits<T>::denorm_min());
+        };
+        for (T v : { T(single ? -88 : -709), T(single ? -100 : -740), T(-2000), -inf })
+        {
+            INFO("exp of " << v);
+            check(first(xsimd::exp(B(v))), std::exp(static_cast<long double>(v)));
+        }
+        const T two = single ? T(-140) : T(-1060), ten = single ? T(-42) : T(-320);
+        check(first(xsimd::exp2(B(two))), std::pow(2.0L, static_cast<long double>(two)));
+        check(first(xsimd::exp10(B(ten))), std::pow(10.0L, static_cast<long double>(ten)));
+    }
+
+    SUBCASE("expm1 of small arguments")
+    {
+        for (double d : { 1e-8, -1e-8, 1e-3, -0.2, 0.3, 1., 30. })
+        {
+            const T v = static_cast<T>(d);
+            const T ref = static_cast<T>(std::expm1(static_cast<long double>(v)));
+            INFO("expm1(" << v << ")");
+            const T ulp = std::nextafter(std::fabs(ref), inf) - std::fabs(ref);
+            CHECK(std::fabs(first(xsimd::expm1(B(v))) - ref) <= T(4) * ulp);
+        }
+    }
+}
+#endif
 #endif

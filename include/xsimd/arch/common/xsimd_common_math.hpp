@@ -670,11 +670,6 @@ namespace xsimd
                 {
                     return constants::maxlog<B>();
                 }
-
-                static constexpr B minlog() noexcept
-                {
-                    return constants::minlog<B>();
-                }
             };
 
             template <class B>
@@ -684,11 +679,6 @@ namespace xsimd
                 {
                     return constants::maxlog10<B>();
                 }
-
-                static constexpr B minlog() noexcept
-                {
-                    return constants::minlog10<B>();
-                }
             };
 
             template <class B>
@@ -697,11 +687,6 @@ namespace xsimd
                 static constexpr B maxlog() noexcept
                 {
                     return constants::maxlog2<B>();
-                }
-
-                static constexpr B minlog() noexcept
-                {
-                    return constants::minlog2<B>();
                 }
             };
 
@@ -893,12 +878,22 @@ namespace xsimd
                 // excess into x (min, subtraction and fma, cheaper than selects)
                 const batch_type k1 = min(k, batch_type(127.));
                 x = fma(x, k - k1, x);
+                // or the 2 is folded into 2^k, which then overflows
+                detail::reassociation_barrier(x, "exp overflow split");
                 k = k1;
-                x = select(self <= reducer_t::minlog(), batch_type(0.), ldexp(x, to_int(k)));
+                batch_type result = ldexp(x, to_int(k));
+                // 2^k is not representable below the normal range, though x * 2^k
+                // can be: scale in two steps, rounding once
+                const auto deep = k < batch_type(-126.);
+                if (any(deep))
+                {
+                    const batch_type low = ldexp(x, to_int(k + batch_type(64.))) * batch_type(0x1p-64f);
+                    result = select(deep, select(k < batch_type(-151.), batch_type(0.), low), result);
+                }
 #ifndef __FAST_MATH__
-                x = select(self >= reducer_t::maxlog(), constants::infinity<batch_type>(), x);
+                result = select(self >= reducer_t::maxlog(), constants::infinity<batch_type>(), result);
 #endif
-                return x;
+                return result;
             }
 
             template <exp_reduction_tag Tag, class A>
@@ -913,12 +908,21 @@ namespace xsimd
                 // 2^1024 is not representable, though c * 2^1024 can be
                 const batch_type k1 = min(k, batch_type(1023.));
                 c = fma(c, k - k1, c);
+                // or the 2 is folded into 2^k, which then overflows
+                detail::reassociation_barrier(c, "exp overflow split");
                 k = k1;
-                c = select(self <= reducer_t::minlog(), batch_type(0.), ldexp(c, to_int(k)));
+                batch_type result = ldexp(c, to_int(k));
+                // as in the float case
+                const auto deep = k < batch_type(-1022.);
+                if (any(deep))
+                {
+                    const batch_type low = ldexp(c, to_int(k + batch_type(64.))) * batch_type(0x1p-64);
+                    result = select(deep, select(k < batch_type(-1076.), batch_type(0.), low), result);
+                }
 #ifndef __FAST_MATH__
-                c = select(self >= reducer_t::maxlog(), constants::infinity<batch_type>(), c);
+                result = select(self >= reducer_t::maxlog(), constants::infinity<batch_type>(), result);
 #endif
-                return c;
+                return result;
             }
         }
 
@@ -970,7 +974,9 @@ namespace xsimd
             {
                 using batch_type = batch<float, A>;
                 batch_type k = nearbyint(constants::invlog_2<batch_type>() * a);
+                reassociation_barrier(k, "compensated expm1 range reduction");
                 batch_type x = fnma(k, constants::log_2hi<batch_type>(), a);
+                reassociation_barrier(x, "compensated expm1 range reduction");
                 x = fnma(k, constants::log_2lo<batch_type>(), x);
                 batch_type hx = x * batch_type(0.5);
                 batch_type hxs = x * hx;
@@ -987,8 +993,16 @@ namespace xsimd
                 const batch_type k1 = min(k, batch_type(127.));
                 i_type ik = to_int(k1);
                 batch_type two2mk = ::xsimd::bitwise_cast<float>((constants::maxexponent<batch_type>() - ik) << constants::nmb<batch_type>());
-                batch_type y = batch_type(1.) - two2mk - (e - x);
-                return ldexp(fma(y, k - k1, y), ik);
+                // both differences cancel, so they must be taken first
+                batch_type head = batch_type(1.) - two2mk;
+                reassociation_barrier(head, "expm1 reconstruction");
+                batch_type tail = e - x;
+                reassociation_barrier(tail, "expm1 reconstruction");
+                batch_type y = head - tail;
+                batch_type z = fma(y, k - k1, y);
+                // or the 2 is folded into 2^k, which then overflows
+                reassociation_barrier(z, "expm1 overflow split");
+                return ldexp(z, ik);
             }
 
             template <class A>
@@ -996,7 +1010,9 @@ namespace xsimd
             {
                 using batch_type = batch<double, A>;
                 batch_type k = nearbyint(constants::invlog_2<batch_type>() * a);
+                reassociation_barrier(k, "compensated expm1 range reduction");
                 batch_type hi = fnma(k, constants::log_2hi<batch_type>(), a);
+                reassociation_barrier(hi, "compensated expm1 range reduction");
                 batch_type lo = k * constants::log_2lo<batch_type>();
                 batch_type x = hi - lo;
                 batch_type hxs = x * x * batch_type(0.5);
@@ -1009,16 +1025,28 @@ namespace xsimd
                                               0XBE8AFDB76E09C32DULL>(hxs);
                 batch_type t = batch_type(3.) - r * batch_type(0.5) * x;
                 batch_type e = hxs * ((r - t) / (batch_type(6) - x * t));
-                batch_type c = (hi - x) - lo;
+                batch_type rounded = hi - x;
+                // the rounding error of x, lost if folded to zero
+                reassociation_barrier(rounded, "compensated expm1 range reduction");
+                batch_type c = rounded - lo;
                 e = (x * (e - c) - c) - hxs;
                 using i_type = as_integer_t<batch_type>;
                 const batch_type k1 = min(k, batch_type(1023.));
                 i_type ik = to_int(k1);
                 batch_type two2mk = ::xsimd::bitwise_cast<double>((constants::maxexponent<batch_type>() - ik) << constants::nmb<batch_type>());
-                batch_type ct1 = batch_type(1.) - two2mk - (e - x);
-                batch_type ct2 = ++(x - (e + two2mk));
+                batch_type head = batch_type(1.) - two2mk;
+                reassociation_barrier(head, "expm1 reconstruction");
+                batch_type tail = e - x;
+                reassociation_barrier(tail, "expm1 reconstruction");
+                batch_type ct1 = head - tail;
+                batch_type low = e + two2mk;
+                reassociation_barrier(low, "expm1 reconstruction");
+                batch_type ct2 = ++(x - low);
                 batch_type y = select(k < batch_type(20.), ct1, ct2);
-                return ldexp(fma(y, k - k1, y), ik);
+                batch_type z = fma(y, k - k1, y);
+                // or the 2 is folded into 2^k, which then overflows
+                reassociation_barrier(z, "expm1 overflow split");
+                return ldexp(z, ik);
             }
 
         }
