@@ -1378,7 +1378,10 @@ namespace xsimd
                         if (all(test))
                             return select(inf_result, constants::nan<batch_type>(), r);
                     }
-                    batch_type r1 = other(a);
+                    // other() steps its argument up to [2, 3) one unit at a time, so it
+                    // must not see the large negative lanes: that takes |a| iterations,
+                    // and never ends below -2^53.
+                    batch_type r1 = other(select(test, batch_type(2.), a));
                     batch_type r2 = select(test, r, r1);
 #ifdef __FAST_MATH__
                     return r2;
@@ -1411,7 +1414,8 @@ namespace xsimd
                     {
                         batch_type z = batch_type(1.);
                         batch_type p = batch_type(0.);
-                        batch_type u = select(test, x, batch_type(0.));
+                        // 2 is a fixed point of both loops below
+                        batch_type u = select(test, x, batch_type(2.));
                         auto test1 = (u >= batch_type(3.));
                         while (any(test1))
                         {

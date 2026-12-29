@@ -154,6 +154,28 @@ TEST_CASE_TEMPLATE("[error gamma]", B, BATCH_FLOAT_TYPES)
         Test.test_error_functions();
     }
 
+    // a lane below -34 must not drag the whole batch through the unit-step recurrence
+    SUBCASE("lgamma large negative lane")
+    {
+        using value_type = typename B::value_type;
+        for (value_type bad : { value_type(-100.5), value_type(-1e18), -std::numeric_limits<value_type>::infinity() })
+        {
+            std::array<value_type, B::size> in, out, ref;
+            in.fill(value_type(20));
+            in[0] = bad;
+            for (size_t i = 0; i < B::size; ++i)
+                ref[i] = std::lgamma(in[i]);
+            xsimd::lgamma(B::load_unaligned(in.data())).store_unaligned(out.data());
+            for (size_t i = 1; i < B::size; ++i)
+                CHECK(out[i] == doctest::Approx(ref[i]));
+#ifndef __FAST_MATH__
+            // the result of infinite and integral lanes is covered elsewhere
+            if (std::isfinite(ref[0]))
+                CHECK(out[0] == doctest::Approx(ref[0]));
+#endif
+        }
+    }
+
     SUBCASE("gamma")
     {
         Test.test_gamma_functions();
