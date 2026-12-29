@@ -181,3 +181,29 @@ TEST_CASE_TEMPLATE("[basic math tests]", B, BATCH_MATH_TYPES)
     SUBCASE("nextafter") { Test.test_nextafter(); }
 }
 #endif
+
+#ifndef __FAST_MATH__
+TEST_CASE_TEMPLATE("[math edge cases]", B, BATCH_FLOAT_TYPES)
+{
+    using T = typename B::value_type;
+    const T inf = std::numeric_limits<T>::infinity();
+    const auto first = [](B const& b)
+    {
+        std::array<T, B::size> out;
+        b.store_unaligned(out.data());
+        return out[0];
+    };
+
+    SUBCASE("erf and erfc of huge arguments")
+    {
+        for (T v : { T(50), T(1e30), std::numeric_limits<T>::max(), inf })
+        {
+            INFO("v " << v);
+            CHECK(first(xsimd::erf(B(v))) == T(1));
+            CHECK(first(xsimd::erf(B(-v))) == T(-1));
+            CHECK(first(xsimd::erfc(B(v))) == T(0));
+            CHECK(first(xsimd::erfc(B(-v))) == T(2));
+        }
+    }
+}
+#endif

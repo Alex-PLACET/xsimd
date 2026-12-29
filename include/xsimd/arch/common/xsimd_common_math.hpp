@@ -478,7 +478,10 @@ namespace xsimd
         XSIMD_INLINE batch<double, A> erf(batch<double, A> const& self, requires_arch<common>) noexcept
         {
             using batch_type = batch<double, A>;
-            batch_type x = abs(self);
+            // erf is 1 and erfc is 0 long before 40, and the rational approximation
+            // overflows into NaN for huge arguments
+            const batch_type ax = abs(self);
+            const batch_type x = select(ax > batch_type(40.), batch_type(40.), ax);
             batch_type xx = x * x;
             batch_type lim1(0.65);
             batch_type lim2(2.2);
@@ -503,9 +506,6 @@ namespace xsimd
             }
             batch_type z = batch_type(1.) - ex * detail::erf_kernel<batch_type>::erfc3(x);
             z = select(self < batch_type(0.), -z, z);
-#ifndef XSIMD_NO_INFINITIES
-            z = select(xsimd::isinf(self), sign(self), z);
-#endif
             return select(test2, r1, z);
         }
 
@@ -539,7 +539,10 @@ namespace xsimd
         XSIMD_INLINE batch<double, A> erfc(batch<double, A> const& self, requires_arch<common>) noexcept
         {
             using batch_type = batch<double, A>;
-            batch_type x = abs(self);
+            // erf is 1 and erfc is 0 long before 40, and the rational approximation
+            // overflows into NaN for huge arguments
+            const batch_type ax = abs(self);
+            const batch_type x = select(ax > batch_type(40.), batch_type(40.), ax);
             batch_type xx = x * x;
             batch_type lim1(0.65);
             batch_type lim2(2.2);
@@ -564,9 +567,6 @@ namespace xsimd
             }
             batch_type z = ex * detail::erf_kernel<batch_type>::erfc3(x);
             r1 = select(test2, r1, z);
-#ifndef XSIMD_NO_INFINITIES
-            r1 = select(x == constants::infinity<batch_type>(), batch_type(0.), r1);
-#endif
             return select(test0, batch_type(2.) - r1, r1);
         }
 
